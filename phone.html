@@ -70,7 +70,8 @@ const st=(cls,txt)=>{ $('st').className='st '+cls; $('st').lastElementChild.text
 /* ---------- audio graph: per deck EQ → filter → (cue send, master send) ---------- */
 let ctx=null, out, cueBus, masBus, wake=null;
 const D=[0,1].map(i=>({i,buf:null,id:0,s:null,src:null,o:0,t0:0,r:1,key:'',lastRe:0,dec:false,n:{}}));
-const mix={eq:[[0,0,0],[0,0,0]],kill:[[false,false,false],[false,false,false]],filt:[0,0],vol:[.85,.85],xf:.5};
+const mix={eq:[[0,0,0],[0,0,0]],kill:[[false,false,false],[false,false,false]],filt:[0,0],vol:[.85,.85],xf:.5,trim:[0,0]};
+const trimG=i=>Math.pow(10,((mix.trim&&mix.trim[i])||0)/20);   // TV channel trim, also heard in the headphones
 function audio(){
   if(ctx) return; const AC=window.AudioContext||window.webkitAudioContext; ctx=new AC({latencyHint:'interactive'});
   out=ctx.createGain(); out.connect(ctx.destination); cueBus=ctx.createGain(); masBus=ctx.createGain(); cueBus.connect(out); masBus.connect(out);
@@ -87,11 +88,12 @@ function applyMix(){
     n.hi.gain.setTargetAtTime(eg(0),t,.01); n.mid.gain.setTargetAtTime(eg(1),t,.01); n.lo.gain.setTargetAtTime(eg(2),t,.01);
     n.lp.frequency.setTargetAtTime(f<-.02?20000*Math.pow(180/20000,-f):20000,t,.015);
     n.hp.frequency.setTargetAtTime(f>.02?20*Math.pow(5000/20,f):20,t,.015);
-    n.mas.gain.setTargetAtTime(mix.vol[i]*mix.vol[i]*g[i],t,.01); });
+    n.mas.gain.setTargetAtTime(mix.vol[i]*mix.vol[i]*g[i]*trimG(i),t,.01); });
+  applyHead();
 }
 function applyHead(){
   if(!ctx) return; const t=ctx.currentTime, m=MX/100;
-  D.forEach((d,i)=>d.n.cue.gain.setTargetAtTime(cueOn[i]?1:0,t,.01));
+  D.forEach((d,i)=>d.n.cue.gain.setTargetAtTime(cueOn[i]?trimG(i):0,t,.01));
   cueBus.gain.setTargetAtTime(Math.cos(m*Math.PI/2),t,.02); masBus.gain.setTargetAtTime(Math.sin(m*Math.PI/2),t,.02);
   out.gain.setTargetAtTime(Math.pow(VOL/100,2),t,.02);
 }

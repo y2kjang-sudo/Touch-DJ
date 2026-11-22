@@ -202,6 +202,14 @@ label.hb{display:inline-flex;align-items:center;justify-content:center;cursor:po
 .meter i{position:absolute;inset:0;background:linear-gradient(to top,var(--c) 0 68%,var(--hot) 94%)}
 .meter u{position:absolute;inset:0;background:var(--line);will-change:transform}
 .chl{display:none}
+.fcol{display:flex;flex-direction:column;align-items:center;gap:6px;min-height:0}
+.fcol .frow{flex:1}
+.knob.trim{padding:0 4px;gap:1px}
+.knob.trim .kd{width:38px;height:38px}
+.knob.trim .kd i{top:3px;height:12px;width:3px;left:calc(50% - 1.5px);background:var(--t2,#cfd3da)}
+.knob.trim span{font-size:9px}
+.tdb{font-style:normal;font-family:var(--f-mono);font-size:10px;color:var(--muted);min-width:44px;text-align:center}
+.knob.trim.auto .tdb{color:var(--c)}
 .xfw{display:flex;align-items:center;gap:10px;font-family:var(--f-disp);font-weight:700}
 .xfw .la{color:var(--a)} .xfw .lb{color:var(--b)}
 .hslider{--c:var(--fg);position:relative;flex:1;height:44px;touch-action:none;cursor:ew-resize}
@@ -476,7 +484,7 @@ html.ctl{--bg:#08090b;--panel:#121316;--panel2:#17181c;--panel3:#24262b;--line:r
 <div class="fit" id="fit">
 <div class="stage" id="stage">
   <header class="top">
-    <div class="brand"><b>TOUCH</b> <i>DJ</i><small>v32</small></div>
+    <div class="brand"><b>TOUCH</b> <i>DJ</i><small>v33</small></div>
     <div class="chip" id="chip"><i></i><span id="chipT">데모 트랙 2곡</span></div>
     <div class="grow"></div>
     <div class="clock" id="clock">--:--</div>
@@ -495,6 +503,7 @@ html.ctl{--bg:#08090b;--panel:#121316;--panel2:#17181c;--panel3:#24262b;--line:r
     <div class="srow col"><div class="hph"><div><b>TV에 저장</b><span>덱에 올린 곡과 렉박 목록을 TV에 저장해서, 앱을 나갔다 와도 USB를 다시 고르지 않고 바로 써요. 공간이 모자라면 오래 안 쓴 곡부터 지워요.</span></div><button class="hb on" id="autoSave">켜짐</button></div>
       <span id="stInfo" style="margin-top:8px">확인 중…</span><div style="display:flex;gap:8px;margin-top:8px"><button class="hb" id="stClear">저장된 곡·목록 모두 지우기</button></div></div>
     <div class="srow"><div><b>터치하면 전체화면</b><span>화면을 터치하면 전체화면으로 바꿔서 주소창이 내려오지 않게 해요. 리모컨 뒤로가기로 빠져나와도 다음 터치에 다시 전체화면이 돼요.</span></div><button class="hb" id="afsBtn">켜짐</button></div>
+    <div class="srow"><div><b>자동 게인</b><span>곡을 올릴 때 음량을 재서 TRIM을 알아서 맞춰요. 마스터링 음량이 달라도 비슷하게 들려요. 맞춘 뒤에도 TRIM을 돌려 고칠 수 있어요. 끄면 TRIM은 0 dB에서 시작해요.</span></div><button class="hb" id="agBtn">꺼짐</button></div>
     <div class="srow"><div><b>터치 점검</b><span>두 손가락을 같이 쓸 때 화면이 터치를 어떻게 알아듣는지 그려서 보여 줘요. 조작이 엉뚱하게 움직일 때 원인을 찾는 데 써요.</span></div><button class="hb" id="ttBtn">열기</button></div>
     <div class="srow"><div><b>턴테이블 관성</b><span>플래터를 돌리다 놓으면 판이 그 속도로 계속 돌다가 모터 힘으로 재생 속도로 돌아와요. 뒤로 던지면 백스핀이 돼요. 끄면 놓는 즉시 재생돼요.</span></div><button class="hb" id="inBtn">켜짐</button></div>
     <div class="srow"><div><b>가벼운 모드</b><span>파형 해상도를 낮춰 TV에서 더 부드럽게 움직여요. 스탠바이미에서는 처음부터 켜져 있어요.</span></div><button class="hb" id="perfBtn">켜짐</button></div>
@@ -623,15 +632,17 @@ const deckHTML=i=>`
     </div>
   </div>
 </section>`;
+/* TRIM: per-channel input gain (±12 dB) to even out songs mastered at different loudness */
+const trimK=(i,id)=>`<div class="knob trim" id="${id}" tabindex="0" aria-label="${LET[i]} 트림"><div class="kd"><i></i></div><span>TRIM</span><em class="tdb" id="${id}v">0 dB</em></div>`;
 const knob=(i,k,lab,cls='')=>`<div class="knob ${cls}" id="k${i}${k}" tabindex="0" aria-label="${LET[i]} ${lab}"><div class="kd"><i></i></div><span>${lab}</span></div>`;
 const chHTML=i=>`<div class="ch ${i?'b':'a'}">
   <div class="knobs">${knob(i,'hi','HI')}${knob(i,'mid','MID')}${knob(i,'low','LOW')}${knob(i,'filt','FILTER','filt')}</div>
-  <div class="frow"><div class="meter"><i></i><u id="met${i}"></u></div><div class="vslider fader" id="vol${i}" tabindex="0" aria-label="${LET[i]} 볼륨"><div class="tr"></div><div class="thumb"></div></div></div>
+  <div class="fcol">${trimK(i,'k'+i+'trim')}<div class="frow"><div class="meter"><i></i><u id="met${i}"></u></div><div class="vslider fader" id="vol${i}" tabindex="0" aria-label="${LET[i]} 볼륨"><div class="tr"></div><div class="thumb"></div></div></div></div>
   <div class="chl">${LET[i]}</div></div>`;
 /* touch mixer: vertical EQ sliders with kill buttons, horizontal filter, channel fader toward the centre */
 const tchHTML=i=>`<div class="tch ${i?'b':'a'}">
   <div class="teq">${['HI','MID','LOW'].map((k,j)=>`<div class="tband" id="tb${i}${j}"><b>${k}</b><span class="tval" id="tv${i}${j}">0 dB</span><div class="vslider teqs" id="te${i}${j}" tabindex="0" aria-label="${LET[i]} ${k}"><div class="tr"></div><div class="fillq"></div><div class="thumb"></div></div><button class="kb" id="tk${i}${j}" aria-label="${LET[i]} ${k} 킬">${k}</button></div>`).join('')}</div>
-  <div class="tfd"><span class="plab">VOL</span><div class="tfrow"><div class="meter"><i></i><u id="tmet${i}"></u></div><div class="vslider fader" id="tvol${i}" tabindex="0" aria-label="${LET[i]} 볼륨"><div class="tr"></div><div class="thumb"></div></div></div></div>
+  <div class="tfd">${trimK(i,'kt'+i)}<span class="plab">VOL</span><div class="tfrow"><div class="meter"><i></i><u id="tmet${i}"></u></div><div class="vslider fader" id="tvol${i}" tabindex="0" aria-label="${LET[i]} 볼륨"><div class="tr"></div><div class="thumb"></div></div></div></div>
   <div class="tfilt"><div class="flab"><span>◀ LOW</span><span>FILTER</span><span>HIGH ▶</span></div><div class="hslider tfs" id="tf${i}" tabindex="0" aria-label="${LET[i]} 필터"><div class="tr"></div><div class="thumb"></div></div></div>
 </div>`;
 $('console').insertAdjacentHTML('beforeend',deckHTML(0)+`
@@ -671,7 +682,7 @@ const mkDeck=i=>({i,buffer:null,wave:null,ovc:null,dur:0,grid:null,bpm:null,appr
   offset:0,startedAt:0,playing:false,src:null,pitch:0,bend:0,cue:0,hot:Array(8).fill(null),
   loopOn:false,lin:0,lout:0,pin:null,last:null,q:true,del:false,mode:'hot',roll:null,nodes:null,lvl:0,token:0,ver:0,sync:false,hold:false,snapT:0});
 const decks=[mkDeck(0),mkDeck(1)];
-const mix={eq:[[0,0,0],[0,0,0]],kill:[[false,false,false],[false,false,false]],filt:[0,0],vol:[.85,.85],xf:.5};
+const mix={eq:[[0,0,0],[0,0,0]],kill:[[false,false,false],[false,false,false]],filt:[0,0],vol:[.85,.85],xf:.5,trim:[0,0]};   // trim in dB
 let fxTarget='M';
 try{ fxTarget=localStorage.getItem('tdj.fx')||'M'; }catch(e){}
 let ctx=null,master,comp,echoDelay,noiseBuf,mAn,mBins;
@@ -707,7 +718,7 @@ function applyMix(){
     n.hi.gain.setTargetAtTime(eg(0),t,.01); n.mid.gain.setTargetAtTime(eg(1),t,.01); n.lo.gain.setTargetAtTime(eg(2),t,.01);
     n.lp.frequency.setTargetAtTime(f<-.02?20000*Math.pow(180/20000,-f):20000,t,.015);
     n.hp.frequency.setTargetAtTime(f>.02?20*Math.pow(5000/20,f):20,t,.015);
-    n.fader.gain.setTargetAtTime(mix.vol[i]*mix.vol[i],t,.01); n.xf.gain.setTargetAtTime(g[i],t,.01); });
+    n.fader.gain.setTargetAtTime(mix.vol[i]*mix.vol[i]*Math.pow(10,mix.trim[i]/20),t,.01); n.xf.gain.setTargetAtTime(g[i],t,.01); });
 }
 
 /* ---- transport ---- */
@@ -1349,6 +1360,7 @@ async function loadToDeck(i,tr){
     }
     if(tok!==d.token) return;
     Object.assign(d,{pin:null,last:null,buffer:buf,dur:buf.duration,wave:bandWave(buf),ovc:null,grid,bpm,approx,wrap,hot,cue,offset:cue,title:tr.title,artist:tr.artist||'',key:tr.key||'',track:tr,loopOn:false,del:false});
+    trimOnLoad(i,tr,buf);
     $('name'+i).textContent=d.title; $('art'+i).textContent=d.artist; $('hubk'+i).textContent=(d.key?d.key+' · ':'')+(d.bpm?Math.round(d.bpm)+' BPM':''); $('lt'+i).textContent=d.title;
     uiPitch(d); uiHot(d); uiLoop(d); uiTransport(d); markLoaded(); if(HPref) HPref.load(i); STORE.saveSoon(tr);
   }catch(e){
@@ -1488,6 +1500,21 @@ function uiKnob(el,v){ el.querySelector('.kd').style.setProperty('--r',(v*135)+'
 function setEq(i,j,v){ mix.eq[i][j]=v; applyMix(); uiMix(i); }
 function setFilt(i,v){ mix.filt[i]=Math.abs(v)<.03?0:v; applyMix(); uiMix(i); }
 function setVol(i,v){ mix.vol[i]=v; applyMix(); uiMix(i); }
+function setTrim(i,db,auto){ mix.trim[i]=Math.round(clamp(db,-12,12)*10)/10; decks[i].autoTrim=!!auto; applyMix(); uiMix(i); }
+/* loudness of a song: RMS of its louder passages (quiet intro and breaks left out), in dBFS */
+function loudness(buf){
+  const a=buf.getChannelData(0), b=buf.numberOfChannels>1?buf.getChannelData(1):a, B=Math.floor(buf.sampleRate*.4), blk=[];
+  for(let s=0;s+B<=a.length;s+=B){ let q=0,n=0; for(let k=s;k<s+B;k+=8){ const x=(a[k]+b[k])*.5; q+=x*x; n++; } blk.push(q/n); }
+  if(!blk.length) return null; blk.sort((x,y)=>y-x); const top=blk.slice(0,Math.max(1,Math.ceil(blk.length*.6)));
+  const m=top.reduce((x,y)=>x+y,0)/top.length; return m>0?10*Math.log10(m):null;
+}
+let AUTOGAIN=false; try{ AUTOGAIN=localStorage.getItem('tdj.autogain')==='1'; }catch(e){}
+const AG_TARGET=-11;   // dBFS RMS that auto gain brings songs to
+function trimOnLoad(i,tr,buf){
+  if(!AUTOGAIN){ setTrim(i,0,false); return; }
+  if(tr.loud==null) tr.loud=loudness(buf);
+  setTrim(i,tr.loud==null?0:clamp(AG_TARGET-tr.loud,-12,6),true);
+}
 function uiMix(i){
   ['hi','mid','low'].forEach((k,j)=>{ const v=mix.eq[i][j], kl=mix.kill[i][j], db=eqDb(v);
     uiKnob($('k'+i+k),v); $('te'+i+j).style.setProperty('--v',(v+1)/2);
@@ -1495,6 +1522,8 @@ function uiMix(i){
     $('tv'+i+j).textContent=kl?'KILL':(Math.abs(db)<.5?'0 dB':(db>0?'+':'−')+Math.abs(db).toFixed(0)+' dB'); });
   uiKnob($('k'+i+'filt'),mix.filt[i]); $('tf'+i).style.setProperty('--v',(mix.filt[i]+1)/2);
   $('vol'+i).style.setProperty('--v',mix.vol[i]); $('tvol'+i).style.setProperty('--v',mix.vol[i]);
+  const tdb=mix.trim[i], tt=Math.abs(tdb)<.05?'0 dB':(tdb>0?'+':'−')+Math.abs(tdb).toFixed(1)+' dB';
+  for(const id of ['k'+i+'trim','kt'+i]){ const e=$(id); uiKnob(e,tdb/12); e.classList.toggle('auto',!!decks[i].autoTrim); const v=$(id+'v'); if(v.textContent!==tt) v.textContent=tt; }
 }
 function tap(el,fn){ el.addEventListener('pointerdown',e=>{ if(e.button>0) return; e.preventDefault(); fn(e); }); el.addEventListener('click',e=>{ if(e.detail===0) fn(e); }); }
 
@@ -1555,6 +1584,7 @@ decks.forEach((d,i)=>{
     bindDrag($('te'+i+j),{min:-1,max:1,abs:true,axis:'y',thumb:26,reset:0,get:()=>mix.eq[i][j],set:v=>setEq(i,j,Math.abs(v)<.05?0:v)});
     tap($('tk'+i+j),()=>{ ensureCtx(); mix.kill[i][j]=!mix.kill[i][j]; applyMix(); uiMix(i); }); });
   bindDrag($('k'+i+'filt'),{min:-1,max:1,px:150,reset:0,get:()=>mix.filt[i],set:v=>setFilt(i,v)});
+  for(const id of ['k'+i+'trim','kt'+i]) bindDrag($(id),{min:-12,max:12,px:300,reset:0,get:()=>mix.trim[i],set:v=>setTrim(i,v,false)});
   bindDrag($('tf'+i),{min:-1,max:1,abs:true,axis:'x',thumb:30,reset:0,get:()=>mix.filt[i],set:v=>setFilt(i,v)});
   [$('vol'+i),$('tvol'+i)].forEach(el=>bindDrag(el,{min:0,max:1,abs:true,axis:'y',reset:.85,get:()=>mix.vol[i],set:v=>setVol(i,v)}));
   uiMix(i);
@@ -1967,6 +1997,8 @@ function frame(){
 
 /* ---- settings: light mode & Bluetooth delay ---- */
 function uiPerf(){ const b=$('perfBtn'); b.classList.toggle('on',LITE); b.textContent=LITE?'켜짐':'꺼짐'; decks.forEach(d=>d.ver++); }
+function uiAG(){ const e=$('agBtn'); e.classList.toggle('on',AUTOGAIN); e.textContent=AUTOGAIN?'켜짐':'꺼짐'; }
+$('agBtn').addEventListener('click',()=>{ AUTOGAIN=!AUTOGAIN; try{localStorage.setItem('tdj.autogain',AUTOGAIN?'1':'0');}catch(e){} uiAG(); decks.forEach((d,i)=>{ if(d.buffer&&d.track) trimOnLoad(i,d.track,d.buffer); }); }); uiAG();
 function uiInertia(){ const e=$('inBtn'); e.classList.toggle('on',VINYL.inertia); e.textContent=VINYL.inertia?'켜짐':'꺼짐'; }
 $('inBtn').addEventListener('click',()=>{ VINYL.inertia=!VINYL.inertia; try{localStorage.setItem('tdj.inertia',VINYL.inertia?'1':'0');}catch(e){} uiInertia(); }); uiInertia();
 $('perfBtn').addEventListener('click',()=>{ LITE=!LITE; try{localStorage.setItem('tdj.lite',LITE?'1':'0');}catch(e){} uiPerf(); });
@@ -2106,7 +2138,7 @@ const HP=(()=>{
   }
   let mixT=0;
   function sendMix(){ if(!open()) return; clearTimeout(mixT);
-    mixT=setTimeout(()=>{ if(open()) dc.send(JSON.stringify({t:'mix',eq:mix.eq,kill:mix.kill,filt:mix.filt,vol:mix.vol,xf:mix.xf})); },20); }
+    mixT=setTimeout(()=>{ if(open()) dc.send(JSON.stringify({t:'mix',eq:mix.eq,kill:mix.kill,filt:mix.filt,vol:mix.vol,xf:mix.xf,trim:mix.trim})); },20); }
   /* --- UI --- */
   function setState(s){ state=s; const b=$('hpBtn'); if(!b) return;
     b.textContent=!enabled?'켜기':s==='on'?'연결됨':'기다리는 중'; b.classList.toggle('on',enabled&&s==='on');
