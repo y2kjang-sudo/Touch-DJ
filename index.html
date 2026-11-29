@@ -266,6 +266,7 @@ label.hb{display:inline-flex;align-items:center;justify-content:center;cursor:po
 .lstat{padding:8px 16px;font-size:12.5px;color:var(--muted);border-bottom:1px solid var(--line)}
 .lstat b{color:var(--fg);font-weight:600}
 .rows{flex:1;overflow-y:auto;touch-action:pan-y}
+.row.sel{outline:2px solid var(--fg);outline-offset:-2px}
 .row{display:grid;grid-template-columns:1fr 92px 100px 56px 64px 64px;gap:10px;align-items:center;padding:6px 12px 6px 16px;border-bottom:1px solid var(--line);min-height:58px}
 .row.miss{opacity:.45}
 .rt{min-width:0}
@@ -484,7 +485,7 @@ html.ctl{--bg:#08090b;--panel:#121316;--panel2:#17181c;--panel3:#24262b;--line:r
 <div class="fit" id="fit">
 <div class="stage" id="stage">
   <header class="top">
-    <div class="brand"><b>TOUCH</b> <i>DJ</i><small>v33</small></div>
+    <div class="brand"><b>TOUCH</b> <i>DJ</i><small>v34</small></div>
     <div class="chip" id="chip"><i></i><span id="chipT">데모 트랙 2곡</span></div>
     <div class="grow"></div>
     <div class="clock" id="clock">--:--</div>
@@ -2033,6 +2034,129 @@ $('skinSeg').addEventListener('click',e=>{ const b=e.target.closest('button'); i
 setSkin(CTL);
 setMixMode(mixMode);
 uiPerf(); uiLat(); uiSync(); decks.forEach(uiPads);
+/* ================= DJ controller (MIDI through the phone) =================
+   The TV browser cannot open MIDI devices, so the controller plugs into the phone; the phone page (opened in a
+   MIDI-capable browser) relays every message here over the headphone connection, and LED states go back the same way.
+   Mapping: Pioneer DDJ-800 (official MIDI message list). Pioneer's other 2-deck controllers use the same numbers for
+   most controls. Deck 1/2 = MIDI ch 1/2, mixer & browser = ch 7, pads = ch 8/10 (ch 9/11 with SHIFT). */
+const MIDIC=(()=>{
+  const JOGTICKS=720;             // jog messages per full platter turn
+  const msb={}, shift=[false,false], touch=[false,false], jg=[{},{}];
+  let send=null, leds={}, sel=-1, dev='';
+  const v14=(ch,cc,lsb)=>((msb[ch*128+cc]||0)<<7|lsb)/16383;
+  const ctr=v=>{ const x=v*2-1; return Math.abs(x)<.02?0:x; };   // centred knob with a small dead zone
+  const el=id=>$(id);
+  function press(e){ if(e) e.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:900,isPrimary:false})); }
+  function release(e){ if(e) e.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,pointerId:900,isPrimary:false})); }
+  function setXf(v){ mix.xf=v; $('xf').style.setProperty('--v',v); applyMix(); }
+  /* ---- jog ---- */
+  function jogTouch(i,on){
+    const d=decks[i]; if(!d.buffer) return; ensureCtx(); const J=jg[i];
+    if(on){ touch[i]=true; J.was=d.playing||(d.vin&&d.vinMotor); J.fv=0; J.t=performance.now(); d.hold=true;
+      if(VINYL.ok&&d.vn){ vinylGrab(d); J.vin=true; } else { J.vin=false; pause(d); }
+      $('jog'+i).classList.add('scr'); }
+    else if(touch[i]){ touch[i]=false; d.hold=false; $('jog'+i).classList.remove('scr');
+      if(J.vin){ d.vinMotor=J.was; vinylRelease(d,J.was); } else if(J.was) play(d,true); }
+  }
+  function jogTurn(i,t,cc){
+    const d=decks[i]; if(!d.buffer) return; const n=t-64, ds=n/JOGTICKS*ROT, J=jg[i], now=performance.now();
+    if((cc===34||cc===35)&&touch[i]){   // platter top while touched: scratch
+      const dt=Math.max(4,now-(J.t||now)); J.t=now; J.fv=J.fv*.6+ds/(dt/1000)*.4;
+      if(J.vin) vinylMove(d,ds,J.fv); else { seek(d,d.offset+ds); if(Math.abs(ds)>.0005) grain(d,d.offset,J.fv); }
+      return; }
+    if(cc===31||cc===41){ seek(d,pos(d)+ds*(cc===31?16:4)); return; }   // SHIFT / SEARCH: fast search
+    if(d.playing){ changeRate(d,()=>d.bend=clamp(n*.012,-.3,.3)); clearTimeout(J.bt); J.bt=setTimeout(()=>changeRate(d,()=>d.bend=0),70); }   // wheel side: nudge
+    else seek(d,d.offset+ds);
+  }
+  /* ---- library browsing with the rotary ---- */
+  function libSel(k){ const rows=[...$('rows').querySelectorAll('.row')]; if(!rows.length) return;
+    sel=clamp(k,0,rows.length-1); rows.forEach((r,j)=>r.classList.toggle('sel',j===sel)); rows[sel].scrollIntoView({block:'nearest'}); }
+  function libLoad(i){ if($('lib').hidden||sel<0) return; const t=shown[sel]; if(t&&(t.src==='demo'||t.file)){ loadToDeck(i,t); closeLib(); } }
+  /* ---- messages ---- */
+  function note(ch,k,on){
+    if(ch<=1){ const i=ch, d=decks[i];
+      if(k===63){ shift[i]=on; return; }
+      if(k===54||k===103){ jogTouch(i,on); return; }
+      if(!on) return;
+      switch(k){
+        case 11: case 71: el('play'+i).click(); break;
+        case 12: case 72: el('cue'+i).click(); break;
+        case 88: el('sync'+i).click(); break;
+        case 92: if(d.sync) el('sync'+i).click(); break;
+        case 53: el('qz'+i).click(); break;
+        case 16: loopIn(d); break;
+        case 17: loopOut(d); break;
+        case 77: if(d.loopOn) exitLoop(d); else if(d.lout>d.lin) setLoop(d,d.lin,d.lout); break;
+        case 20: beatLoop(d,4); break;            // LOOP IN held: 4-beat loop
+        case 76: loopScale(d,.5); break;          // SHIFT + LOOP IN: halve
+        case 119: loopScale(d,2); break;          // SHIFT + LOOP OUT: double
+        case 84: if(HPref&&HPref.toggleCue) HPref.toggleCue(i); break;
+      }
+      return; }
+    if(ch===6){
+      if(!on) return;
+      if(k===65||k===66){ if($('lib').hidden){ openLib(-1); sel=-1; setTimeout(()=>libSel(0),60); } else closeLib(); }
+      else if(k===70) libLoad(0); else if(k===71) libLoad(1);
+      else if(k===101||k===102) closeLib();
+      return; }
+    if(ch>=7&&ch<=10){ const i=ch<=8?0:1, sh=ch===8||ch===10, d=decks[i];
+      if(k<8){ if(!on) return; if(sh){ if(d.hot[k]){ d.hot[k]=null; uiHot(d); } } else hotPress(d,k,document.querySelector('#hots'+i+' .hc[data-k="'+k+'"]')); return; }
+      if(k>=96&&k<104){ if(!on) return; const n=[1,2,4,8,16,32,0,0][k-96]; if(k===102) loopScale(d,.5); else if(k===103) loopScale(d,2); else beatLoop(d,n); return; }
+      if(k>=32&&k<40){ if(on) beatJump(d,JUMPS[k-32]); return; }
+      if((k>=16&&k<21)||(k>=48&&k<53)){ const p=['fxClap','fxHorn','fxRise','fxDown','fxEcho'][(k>=48?k-48:k-16)]; on?press(el(p)):release(el(p)); return; }
+    }
+  }
+  function cc(ch,k,v){
+    if(ch<=1){ const i=ch, d=decks[i];
+      if(k===31||k===33||k===34||k===35||k===38||k===41){ jogTurn(i,v,k===38?33:k); return; }   // jog: relative, 64 = still
+      if(k<32){ msb[ch*128+k]=v; return; }
+      const val=v14(ch,k-32,v);
+      switch(k){
+        case 51: setVol(i,val); break;                                   // channel fader
+        case 36: setTrim(i,(val-.5)*24,false); break;                    // GAIN (TRIM)
+        case 39: setEq(i,0,ctr(val)); break;                             // EQ HI
+        case 43: setEq(i,1,ctr(val)); break;                             // EQ MID
+        case 47: setEq(i,2,ctr(val)); break;                             // EQ LOW
+        case 32: { const p=(val*2-1)*PR, o=decks[1-i];                   // tempo slider ("−" side = min value)
+          if(d.sync&&o.bpm){ const np=clamp((1+o.pitch)*(1+p)/(1+d.pitch)-1,-PR,PR); changeRate(o,()=>o.pitch=Math.abs(np)<.002?0:np); uiPitch(o); }
+          else { changeRate(d,()=>d.pitch=Math.abs(p)<.002?0:p); uiPitch(d); } break; }
+      }
+      return; }
+    if(ch===6){
+      if(k===64){ if($('lib').hidden) return; const s=v<64?v:v-128; libSel((sel<0?0:sel)+s); return; }
+      if(k<32){ msb[ch*128+k]=v; return; }
+      const val=v14(ch,k-32,v);
+      if(k===63) setXf(val);                                             // crossfader
+      else if(k===55) setFilt(0,ctr(val));                               // COLOR FX knob CH1 → filter
+      else if(k===56) setFilt(1,ctr(val));
+      else if(k===40&&master&&ctx) master.gain.setTargetAtTime(.9*val*val*1.2,ctx.currentTime,.02);   // MASTER LEVEL
+    }
+  }
+  function onMidi(b){
+    if(!b||b.length<2) return; const s=b[0]&0xf0, ch=b[0]&15;
+    if(s===0x90) note(ch,b[1],(b[2]||0)>0); else if(s===0x80) note(ch,b[1],false); else if(s===0xb0) cc(ch,b[1],b[2]||0);
+  }
+  /* ---- LEDs back to the controller (only changes are sent) ---- */
+  function wantLeds(){
+    const L={}, cue=HPref&&HPref.cues?HPref.cues():[false,false];
+    decks.forEach((d,i)=>{ const n=0x90|i, on=x=>x?127:0;
+      L[n+':11']=on(d.playing); L[n+':12']=on(d.buffer&&!d.playing); L[n+':88']=on(d.sync); L[n+':53']=on(d.q);
+      L[n+':16']=on(d.loopOn); L[n+':17']=on(d.loopOn); L[n+':77']=on(d.loopOn); L[n+':84']=on(cue[i]); L[n+':27']=127;
+      const p=0x97+i*2; for(let k=0;k<8;k++) L[p+':'+k]=d.hot[k]?127:0;
+      [1,2,4,8,16,32].forEach((m,j)=>L[p+':'+(96+j)]=on(d.loopOn&&d.loopN===m)); });
+    return L; }
+  setInterval(()=>{ if(!send) return; const L=wantLeds(), out=[];
+    for(const k in L) if(leds[k]!==L[k]){ leds[k]=L[k]; const [s,n]=k.split(':'); out.push([+s,+n,L[k]]); }
+    if(out.length) send({t:'mo',l:out}); },120);
+  return {
+    msg:onMidi,
+    attach(fn){ send=fn; leds={}; },          // headphone connection opened: send every LED state again
+    detach(){ send=null; },
+    setDevice(name){ dev=name||''; },
+    get device(){ return dev; }
+  };
+})();
+
 /* ================= phone headphones =================
    A phone on the same network plays the headphone mix itself. The TV sends each loaded song file once
    (over a WebRTC data channel, straight between the two devices) and then only small state messages:
@@ -2068,11 +2192,13 @@ const HP=(()=>{
     nonce=n; setState('wait');
     pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
     dc=pc.createDataChannel('ctl'); fc=pc.createDataChannel('file'); fc.binaryType='arraybuffer'; fc.bufferedAmountLowThreshold=1<<18;
-    dc.onopen=()=>{ setState('on'); files=[null,null]; sendMix(); dc.send(JSON.stringify({t:'cue',c:cue})); decks.forEach((d,i)=>{ last[i]={}; if(d.buffer) load(i); }); };
+    dc.onopen=()=>{ MIDIC.attach(o=>{ if(open()) dc.send(JSON.stringify(o)); }); setState('on'); files=[null,null]; sendMix(); dc.send(JSON.stringify({t:'cue',c:cue})); decks.forEach((d,i)=>{ last[i]={}; if(d.buffer) load(i); }); };
     dc.onmessage=e=>{ let m; try{ m=JSON.parse(e.data); }catch(err){ return; }
       if(m.t==='ping') dc.send(JSON.stringify({t:'pong',a:m.a,b:performance.now()}));
       else if(m.t==='need') load(m.deck,!!m.pcm);
-      else if(m.t==='cue') setCue(m.c,false); };
+      else if(m.t==='cue') setCue(m.c,false);
+      else if(m.t==='mi') MIDIC.msg(m.d);
+      else if(m.t==='mdev'){ MIDIC.setDevice(m.name); setState(state); } };
     pc.onconnectionstatechange=()=>{ const s=pc.connectionState; if(s==='failed'||s==='disconnected'||s==='closed') setState('wait'); };
     const off=await pc.createOffer(); await pc.setLocalDescription(off);
     await new Promise(r=>{ if(pc.iceGatheringState==='complete') return r(); const t=setTimeout(r,2500);
@@ -2142,7 +2268,7 @@ const HP=(()=>{
   /* --- UI --- */
   function setState(s){ state=s; const b=$('hpBtn'); if(!b) return;
     b.textContent=!enabled?'켜기':s==='on'?'연결됨':'기다리는 중'; b.classList.toggle('on',enabled&&s==='on');
-    setT($('hpSt'),!enabled?'꺼져 있어요':s==='on'?'폰과 연결됐어요':'폰을 기다리는 중이에요. 폰으로 QR을 찍고 \'연결\'을 눌러 주세요.'); }
+    setT($('hpSt'),!enabled?'꺼져 있어요':s==='on'?'폰과 연결됐어요'+(MIDIC.device?' · 컨트롤러 '+MIDIC.device:''):'폰을 기다리는 중이에요. 폰으로 QR을 찍고 \'연결\'을 눌러 주세요.'); }
   function qr(){ if(qrDone) return; qrDone=true; const s=document.createElement('script'); s.src='https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js';
     s.onload=()=>{ try{ const q=qrcode(0,'M'); q.addData(url); q.make(); $('hpQr').innerHTML='<img alt="QR" src="'+q.createDataURL(5,2)+'">'; }catch(e){} };
     s.onerror=()=>{ qrDone=false; }; document.head.appendChild(s); }
@@ -2155,7 +2281,7 @@ const HP=(()=>{
   $('hpOff').addEventListener('click',()=>enable(false));
   [0,1].forEach(i=>$('hpc'+i).addEventListener('click',()=>{ const c=cue.slice(); c[i]=!c[i]; setCue(c,true); }));
   if(enabled) enable(true); else setState('off');
-  return {tick,load:i=>{ if(open()) load(i); },mix:sendMix};
+  return {tick,load:i=>{ if(open()) load(i); },mix:sendMix,cues:()=>cue,toggleCue:i=>{ const c=cue.slice(); c[i]=!c[i]; setCue(c,true); }};
 })();
 HPref=HP;
 $('saveView').addEventListener('click',()=>{ const v=lib.views.find(x=>x.id===curView); STORE.saveList(v?v.list.filter(t=>t.src!=='demo'):[]); });
@@ -2333,7 +2459,7 @@ const TTEST=(()=>{
 })();
 $('ttBtn').addEventListener('click',()=>TTEST.open());
 
-window.__dj={parsePdb,parseAnlz,ingest,lib:()=>lib,decks,mix,applyMix,COACH,VINYL};
+window.__dj={parsePdb,parseAnlz,ingest,lib:()=>lib,decks,mix,applyMix,COACH,VINYL,MIDIC};
 })();
 </script>
 

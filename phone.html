@@ -50,6 +50,9 @@ input[type=range]{width:100%;height:36px;accent-color:var(--fg);margin-top:4px}
 <div class="card"><div class="lab"><span>TV 스피커와 맞추기</span><span>폰이 먼저 나면 +, 늦으면 −</span></div>
   <div class="trim"><button data-t="-20">−20</button><button data-t="-5">−5</button><b id="trim">0 ms</b><button data-t="5">+5</button><button data-t="20">+20</button></div>
   <div class="fine" id="fine">시계 오차 —</div></div>
+<div class="card"><div class="lab"><span>DJ 컨트롤러</span><span id="mst">—</span></div>
+  <div class="tip" id="mtip">컨트롤러를 이 폰에 꽂으면 TV를 컨트롤러로 조작할 수 있어요. 아이폰은 Safari 대신 <b>MIDIWeb Browser</b> 앱에서 이 페이지를 열어야 해요.</div>
+  <button class="go" id="mgo" style="margin-top:10px" hidden>컨트롤러 연결</button></div>
 <div class="card"><div class="lab"><span>기록</span><span>문제가 있으면 이 칸을 캡처해 주세요</span></div><div id="log" style="font:11.5px/1.55 ui-monospace,Menlo,monospace;color:var(--mu);margin-top:6px;white-space:pre-wrap;max-height:180px;overflow:auto"></div></div>
 <script>
 (function(){
@@ -161,7 +164,7 @@ async function answer(sdp){
   pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
   pc.ondatachannel=e=>{ const ch=e.channel;
     log('채널 받음: '+ch.label);
-    if(ch.label==='ctl'){ dc=ch; dc.onopen=()=>{ st('ok','TV와 연결됐어요'); log('제어 채널 열림'); offs=[]; clk=null; ping(); }; dc.onmessage=ev=>onCtl(JSON.parse(ev.data)); }
+    if(ch.label==='ctl'){ dc=ch; dc.onopen=()=>{ st('ok','TV와 연결됐어요'); log('제어 채널 열림'); offs=[]; clk=null; ping(); }; dc.onmessage=ev=>onCtl(JSON.parse(ev.data)); MIDI.hello(); }
     else if(ch.label==='file'){ fc=ch; fc.binaryType='arraybuffer'; fc.onopen=()=>log('파일 채널 열림'); fc.onmessage=ev=>{ try{ onFile(ev.data); }catch(e){ log('파일 처리 오류: '+e.message); } }; } };
   pc.onconnectionstatechange=()=>{ const s=pc.connectionState;
     if(s==='failed'||s==='disconnected') st('bad','연결이 끊겼어요. \'다시 연결\'을 눌러 주세요'); else if(s==='connecting') st('wait','연결하는 중…'); };
@@ -180,6 +183,7 @@ function onCtl(m){
     else d.wait=0; }
   else if(m.t==='err'){ log('TV 전송 오류 ('+LET[m.deck]+'): '+m.msg); $('s'+m.deck).textContent='TV 전송 오류: '+m.msg; }
   else if(m.t==='mix'){ Object.assign(mix,m); applyMix(); }
+  else if(m.t==='mo'){ MIDI.out(m.l); }
   else if(m.t==='cue'){ cueOn=[!!m.c[0],!!m.c[1]]; ls('tdj.hp.cue',JSON.stringify(cueOn)); ui(); applyHead(); }
 }
 function onFile(data){
@@ -231,6 +235,30 @@ $('go').addEventListener('click',()=>{
 });
 ui();
 window.__hp={D,clock,mix};
+
+/* ---- DJ controller: MIDI from this phone relayed to the TV (the TV browser cannot open MIDI devices) ---- */
+const MIDI=(()=>{
+  let acc=null, name='', n=0;
+  const tell=o=>{ if(dc&&dc.readyState==='open') dc.send(JSON.stringify(o)); };
+  function list(){
+    const ins=acc?[...acc.inputs.values()].filter(i=>i.state==='connected'&&!/MIDIWeb/i.test(i.name||'')):[];
+    name=ins.map(i=>i.name).join(', ');
+    $('mst').textContent=ins.length?name:'연결된 컨트롤러 없음';
+    ins.forEach(i=>{ i.onmidimessage=e=>{ const d=e.data; if(d[0]>=0xf0) return; n++; tell({t:'mi',d:[d[0],d[1],d[2]||0]}); }; });
+    tell({t:'mdev',name});
+  }
+  async function start(){
+    try{ acc=await navigator.requestMIDIAccess({sysex:false}); $('mgo').hidden=true; acc.onstatechange=list; list(); log('컨트롤러: '+(name||'아직 없음'));
+      setInterval(()=>{ if(n) $('mst').textContent=(name||'컨트롤러')+' · 신호 '+n; },500); }
+    catch(e){ $('mst').textContent='MIDI를 켤 수 없어요'; log('MIDI 오류: '+(e.name||'')+' '+(e.message||'')); }
+  }
+  if(navigator.requestMIDIAccess){ $('mgo').hidden=false; $('mgo').onclick=start; $('mtip').textContent='컨트롤러를 꽂고 아래 버튼을 눌러 주세요. TV 연결과 함께 쓰면 돼요.'; }
+  else $('mst').textContent='이 브라우저는 MIDI 미지원';
+  return {
+    hello(){ if(acc) list(); },
+    out(l){ if(!acc) return; for(const o of acc.outputs.values()){ if(/MIDIWeb/i.test(o.name||'')) continue; for(const m of l){ try{ o.send(m); }catch(e){} } } }
+  };
+})();
 })();
 </script>
 </body></html>
