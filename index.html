@@ -266,6 +266,9 @@ label.hb{display:inline-flex;align-items:center;justify-content:center;cursor:po
 .lstat{padding:8px 16px;font-size:12.5px;color:var(--muted);border-bottom:1px solid var(--line)}
 .lstat b{color:var(--fg);font-weight:600}
 .rows{flex:1;overflow-y:auto;touch-action:pan-y}
+.bfx{position:absolute;left:0;right:0;top:-22px;text-align:center;font:600 11px var(--f-mono);letter-spacing:.06em;color:var(--muted);pointer-events:none}
+.bfx.on{color:var(--fg)}
+.fxr{position:relative}
 .row.sel{outline:2px solid var(--fg);outline-offset:-2px}
 .row{display:grid;grid-template-columns:1fr 92px 100px 56px 64px 64px;gap:10px;align-items:center;padding:6px 12px 6px 16px;border-bottom:1px solid var(--line);min-height:58px}
 .row.miss{opacity:.45}
@@ -485,7 +488,7 @@ html.ctl{--bg:#08090b;--panel:#121316;--panel2:#17181c;--panel3:#24262b;--line:r
 <div class="fit" id="fit">
 <div class="stage" id="stage">
   <header class="top">
-    <div class="brand"><b>TOUCH</b> <i>DJ</i><small>v34</small></div>
+    <div class="brand"><b>TOUCH</b> <i>DJ</i><small>v35</small></div>
     <div class="chip" id="chip"><i></i><span id="chipT">데모 트랙 2곡</span></div>
     <div class="grow"></div>
     <div class="clock" id="clock">--:--</div>
@@ -651,7 +654,7 @@ $('console').insertAdjacentHTML('beforeend',deckHTML(0)+`
   <div class="chs" id="chsC">${chHTML(0)}${chHTML(1)}</div>
   <div class="tmx" id="tmx" hidden>${[0,1].map(tchHTML).join('')}</div>
   <div class="xfw"><span class="la">A</span><div class="hslider" id="xf" tabindex="0" aria-label="크로스페이더"><div class="tr"></div><div class="thumb"></div></div><span class="lb">B</span></div>
-  <div class="fxr" id="fxr"><span>FX 보낼 곳</span><button data-t="A">덱 A</button><button data-t="M">A+B</button><button data-t="B">덱 B</button></div>
+  <div class="fxr" id="fxr"><b class="bfx" id="bfxSt" hidden></b><span>FX 보낼 곳</span><button data-t="A">덱 A</button><button data-t="M">A+B</button><button data-t="B">덱 B</button></div>
   <div class="pads">
     <button class="pad" id="fxClap"><b>환호</b><small>CROWD</small></button>
     <button class="pad" id="fxHorn"><b>에어혼</b><small>AIR HORN</small></button>
@@ -705,16 +708,131 @@ function buildChain(d){
   const n={}, bq=(type,f,q)=>{const b=ctx.createBiquadFilter();b.type=type;b.frequency.value=f;if(q)b.Q.value=q;return b;};
   n.lo=bq('lowshelf',220); n.mid=bq('peaking',1100,.8); n.hi=bq('highshelf',3800); n.hp=bq('highpass',20,.9); n.lp=bq('lowpass',20000,.9);
   n.fader=ctx.createGain(); n.xf=ctx.createGain(); n.an=ctx.createAnalyser(); n.an.fftSize=512; n.buf=new Float32Array(512);
-  n.lo.connect(n.mid); n.mid.connect(n.hi); n.hi.connect(n.hp); n.hp.connect(n.lp); n.lp.connect(n.fader); n.fader.connect(n.xf); n.xf.connect(master); n.fader.connect(n.an);
+  n.lo.connect(n.mid); n.mid.connect(n.hi); n.hi.connect(n.hp); n.hp.connect(n.lp); n.dry=ctx.createGain(); n.lp.connect(n.dry); n.dry.connect(n.fader); n.fader.connect(n.xf);
+  n.gate=ctx.createGain(); n.xf.connect(n.gate); n.gate.connect(master); n.fader.connect(n.an);   // dry: COLOR FX pitch crossfade, gate: BEAT FX trans
   n.es=ctx.createGain(); n.es.gain.value=0; n.xf.connect(n.es); n.es.connect(echoDelay);
   d.nodes=n;
 }
+/* ================= COLOR FX and BEAT FX (played from the DJ controller, also shown on screen) =================
+   COLOR FX: one type for both channels, the channel's FILTER knob is its amount (centre = off).
+     FILTER (the usual low/high-pass), DUB ECHO, PITCH (±1 octave, tempo unchanged), NOISE (filtered white noise).
+   BEAT FX: one unit on CH1, CH2 or master, timed to the beat (1/8 … 16 beats), LEVEL/DEPTH = wet amount.
+   Every effect is built the first time it is chosen, and idle effects are disconnected so they cost nothing. */
+let CFX='filter';
+const CFXN={filter:'FILTER',echo:'DUB ECHO',pitch:'PITCH',noise:'NOISE'};
+/* pitch shifter: two delay taps swept by a sawtooth, each faded in and out by a triangle window */
+function pitchShifter(){
+  const W=.08, inp=ctx.createGain(), out=ctx.createGain(), dep=ctx.createGain(), sr=ctx.sampleRate, rb=ctx.createBuffer(1,sr,sr), rd=rb.getChannelData(0);
+  for(let k=0;k<sr;k++) rd[k]=k/sr*2-1;   // exact ramp (a band-limited oscillator saw would bend the pitch)
+  const saw=ctx.createBufferSource(); saw.buffer=rb; saw.loop=true; saw.playbackRate.value=0; saw.connect(dep);
+  const curve=(fn)=>{ const c=new Float32Array(1025); for(let k=0;k<1025;k++){ const x=k/512-1; c[k]=fn(x); } const s=ctx.createWaveShaper(); s.curve=c; return s; };
+  const half=curve(x=>x<0?x+1:x-1), win1=curve(x=>1-Math.abs(x)), win2=curve(x=>{ const y=x<0?x+1:x-1; return 1-Math.abs(y); });
+  saw.connect(half); saw.connect(win1); saw.connect(win2);
+  const taps=[[dep,win1],[null,win2]].map(([m,w],j)=>{ const d=ctx.createDelay(1), g=ctx.createGain(); d.delayTime.value=W/2+.002; g.gain.value=0;
+    inp.connect(d); d.connect(g); g.connect(out); w.connect(g.gain); return d; });
+  const dep2=ctx.createGain(); half.connect(dep2); dep.connect(taps[0].delayTime); dep2.connect(taps[1].delayTime);
+  saw.start();
+  return {inp,out,set(ratio){ const t=ctx.currentTime, s=1-ratio, f=Math.abs(s)/W;
+    saw.playbackRate.setTargetAtTime(f,t,.02); const a=(s>0?1:-1)*W/2; dep.gain.setTargetAtTime(a,t,.02); dep2.gain.setTargetAtTime(a,t,.02); },
+    stop(){ try{ saw.stop(); }catch(e){} out.disconnect(); }};
+}
+const COLOR=(()=>{
+  const st=[{},{}];
+  function build(i,type){
+    const d=decks[i], n=d.nodes, s=st[i];
+    if(type==='echo'&&!s.echo){ const sd=ctx.createGain(), f=ctx.createBiquadFilter(), dl=ctx.createDelay(2), fb=ctx.createGain(), o=ctx.createGain();
+      sd.gain.value=0; fb.gain.value=.62; n.lp.connect(sd); sd.connect(dl); dl.connect(f); f.connect(fb); fb.connect(dl); f.connect(o); o.connect(n.fader); s.echo={sd,f,dl,fb,o}; }
+    if(type==='noise'&&!s.noise){ const src=ctx.createBufferSource(), f=ctx.createBiquadFilter(), g=ctx.createGain(); src.buffer=noiseBuf; src.loop=true; g.gain.value=0; f.Q.value=1.2;
+      src.connect(f); f.connect(g); g.connect(n.fader); src.start(); s.noise={src,f,g}; }
+    if(type==='pitch'&&!s.pitch){ const ps=pitchShifter(), w=ctx.createGain(); w.gain.value=0; n.lp.connect(ps.inp); ps.out.connect(w); w.connect(n.fader); s.pitch={ps,w}; }
+  }
+  function drop(i,keep){ const s=st[i];
+    if(s.noise&&keep!=='noise'){ try{ s.noise.src.stop(); }catch(e){} s.noise.g.disconnect(); s.noise=null; }
+    if(s.pitch&&keep!=='pitch'){ s.pitch.ps.stop(); try{ decks[i].nodes.lp.disconnect(s.pitch.ps.inp); }catch(e){} s.pitch.w.disconnect(); s.pitch=null; decks[i].nodes.dry.gain.value=1; }
+    if(s.echo&&keep!=='echo'){ s.echo.sd.gain.value=0; }   // keep the tail ringing out
+  }
+  function apply(i){
+    if(!ctx) return; const t=ctx.currentTime, k=mix.filt[i], a=Math.abs(k), s=st[i], n=decks[i].nodes;
+    if(CFX!=='filter'&&a>.02) build(i,CFX);
+    if(s.echo&&CFX==='echo'){ const bpm=(decks[i].bpm||124)*(1+decks[i].pitch);
+      s.echo.dl.delayTime.setTargetAtTime(Math.min(1.9,.75*60/bpm),t,.05); s.echo.sd.gain.setTargetAtTime(a>.02?Math.min(1,a*1.4):0,t,.03);
+      s.echo.f.type=k<0?'lowpass':'highpass'; s.echo.f.frequency.setTargetAtTime(k<0?Math.max(300,4000*(1-a)):Math.min(6000,150+3000*a),t,.03); }
+    if(s.noise&&CFX==='noise'){ s.noise.g.gain.setTargetAtTime(a*.16,t,.02); s.noise.f.type=k<0?'lowpass':'highpass';
+      s.noise.f.frequency.setTargetAtTime(k<0?20000*Math.pow(150/20000,a):30*Math.pow(10000/30,a),t,.02); }
+    if(s.pitch&&CFX==='pitch'){ const m=Math.min(1,a*4); s.pitch.ps.set(Math.pow(2,k)); s.pitch.w.gain.setTargetAtTime(m,t,.03); n.dry.gain.setTargetAtTime(1-m,t,.03); }
+  }
+  function setType(tp){ CFX=tp; decks.forEach((d,i)=>{ if(ctx&&d.nodes){ drop(i,tp); apply(i); } }); applyMix(); uiColor(); }
+  return {apply,setType};
+})();
+function uiColor(){ const nm=CFXN[CFX];
+  [0,1].forEach(i=>{ const a=$('k'+i+'filt'); if(a){ const sp=a.querySelector('span'); if(sp.textContent!==nm) sp.textContent=nm; }
+    const fl=$('tf'+i)&&$('tf'+i).parentElement.querySelector('.flab span:nth-child(2)'); if(fl&&fl.textContent!==nm) fl.textContent=nm; }); }
+
+const BFX=(()=>{
+  const TYPES={32:'lowcut',33:'echo',34:'delay',35:'spiral',36:'reverb',37:'trans',38:'jet',39:'flanger',40:'phaser',41:'pitch',42:'sroll',43:'roll',44:'msaw',45:'mtri'};
+  const NAME={lowcut:'LOW CUT ECHO',echo:'ECHO',delay:'MT DELAY',spiral:'SPIRAL',reverb:'REVERB',trans:'TRANS',jet:'ENIGMA JET',flanger:'FLANGER',phaser:'PHASER',pitch:'PITCH',sroll:'SLIP ROLL',roll:'ROLL',msaw:'MOBIUS SAW',mtri:'MOBIUS TRI'};
+  const BEATS=[1/8,1/4,1/2,3/4,1,2,4,8,16], BL=['1/8','1/4','1/2','3/4','1','2','4','8','16'];
+  let on=false, type='echo', bi=4, target='M', depth=.5, bus=null, fx={}, rolled=[], seen=false, offT=0;
+  const tgt=()=>target==='M'?[0,1]:[target==='1'?0:1];
+  function ref(){ const ds=tgt().map(i=>decks[i]); return ds.find(d=>d.playing&&d.bpm)||decks.find(d=>d.playing&&d.bpm)||ds[0]; }
+  const beat=()=>{ const d=ref(); return 60/((d.bpm||124)*(1+d.pitch)); };
+  const kind=()=>({lowcut:'echo',echo:'echo',delay:'echo',spiral:'echo',pitch:'pshift',reverb:'reverb',trans:'trans',jet:'flanger',flanger:'flanger',msaw:'phaser',mtri:'phaser',phaser:'phaser',roll:'roll',sroll:'roll'})[type];
+  function ensure(){ if(bus||!ctx) return; bus=ctx.createGain(); decks.forEach(d=>{ const s=ctx.createGain(); s.gain.value=0; d.nodes.xf.connect(s); s.connect(bus); d.nodes.bs=s; }); }
+  function make(k){ if(fx[k]) return fx[k]; const o=ctx.createGain(); o.gain.value=0; o.connect(master); let f={o};
+    if(k==='echo'){ const hp=ctx.createBiquadFilter(), dl=ctx.createDelay(8), fb=ctx.createGain(); hp.type='highpass'; hp.frequency.value=20; fb.gain.value=.5;
+      bus.connect(hp); hp.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(o); Object.assign(f,{hp,dl,fb}); }
+    if(k==='reverb'){ const cv=ctx.createConvolver(), L=Math.floor(ctx.sampleRate*2.6), ir=ctx.createBuffer(2,L,ctx.sampleRate);
+      for(let c=0;c<2;c++){ const a=ir.getChannelData(c); for(let j=0;j<L;j++) a[j]=(Math.random()*2-1)*Math.pow(1-j/L,3); }
+      cv.buffer=ir; bus.connect(cv); cv.connect(o); f.cv=cv; }
+    if(k==='flanger'){ const dl=ctx.createDelay(.05), fb=ctx.createGain(), lfo=ctx.createOscillator(), lg=ctx.createGain(); dl.delayTime.value=.004; fb.gain.value=.65; lg.gain.value=.0032;
+      lfo.type='triangle'; lfo.connect(lg); lg.connect(dl.delayTime); lfo.start(); bus.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(o); Object.assign(f,{dl,fb,lfo}); }
+    if(k==='phaser'){ const ap=[0,1,2,3].map(()=>{ const b=ctx.createBiquadFilter(); b.type='allpass'; b.frequency.value=700; b.Q.value=.7; return b; }), lfo=ctx.createOscillator(), lg=ctx.createGain();
+      lfo.type='triangle'; lg.gain.value=600; lfo.connect(lg); ap.forEach(b=>lg.connect(b.frequency)); lfo.start(); bus.connect(ap[0]); ap.reduce((a,b)=>{ a.connect(b); return b; }); ap[3].connect(o); Object.assign(f,{ap,lfo}); }
+    if(k==='pshift'){ const ps=pitchShifter(); bus.connect(ps.inp); ps.out.connect(o); f.ps=ps; }
+    return fx[k]=f; }
+  function update(){
+    if(!ctx) return; ensure(); const t=ctx.currentTime, k=kind(), b=beat()*BEATS[bi], live=on&&k!=='roll'&&k!=='trans';
+    decks.forEach((d,i)=>{ if(d.nodes.bs) d.nodes.bs.gain.setTargetAtTime(live&&tgt().includes(i)?1:0,t,.01); });
+    for(const key in fx) if(key!==k) fx[key].o.gain.setTargetAtTime(0,t,.05);
+    if(live){ const f=make(k); f.o.gain.setTargetAtTime(k==='reverb'?depth*1.2:k==='pshift'?depth:depth*.9,t,.02);
+      if(k==='echo'){ f.dl.delayTime.setTargetAtTime(Math.min(7.9,b),t,.03); f.hp.frequency.value=type==='lowcut'?350:type==='spiral'?500:20; f.fb.gain.value=type==='spiral'?.75:type==='delay'?.35:.55; }
+      if(k==='flanger'||k==='phaser'){ f.lfo.frequency.setTargetAtTime(1/Math.max(.05,b*(k==='flanger'?4:2)),t,.05); if(f.fb) f.fb.gain.value=type==='jet'?.8:.65; }
+      if(k==='pshift') f.ps.set(Math.pow(2,(depth*2-1)));   // depth: one octave down … one octave up
+    }
+    // TRANS: chop the chosen channels on the beat value
+    decks.forEach((d,i)=>{ const g=d.nodes.gate; if(!g) return;
+      const want=on&&k==='trans'&&tgt().includes(i);
+      if(want){ if(!d.tr){ const o=ctx.createOscillator(), m=ctx.createGain(); o.type='square'; o.connect(m); m.connect(g.gain); o.start(); d.tr={o,m}; }
+        d.tr.o.frequency.setTargetAtTime(1/Math.max(.03,b),t,.01); d.tr.m.gain.setTargetAtTime(depth*.5,t,.01); g.gain.setTargetAtTime(1-depth*.5,t,.01); }
+      else if(d.tr){ try{ d.tr.o.stop(); }catch(e){} d.tr.m.disconnect(); d.tr=null; g.gain.setTargetAtTime(1,t,.01); } });
+    // ROLL: a beat-sized loop on the chosen decks, released when switched off
+    const wantRoll=on&&k==='roll';
+    if(wantRoll){ tgt().forEach(i=>{ const d=decks[i]; if(!d.playing) return; let j=ROLLS.findIndex(x=>x>=BEATS[bi]-1e-6); if(j<0) j=ROLLS.length-1; if(!d.roll||d.roll.k!==j){ rollStart(d,j); if(!rolled.includes(i)) rolled.push(i); } }); }
+    else if(rolled.length){ rolled.forEach(i=>{ if(decks[i].roll) rollEnd(decks[i]); }); rolled=[]; }
+    // effects that went quiet are disconnected after their tail so they cost nothing
+    clearTimeout(offT); if(!live) offT=setTimeout(()=>{ if(on&&kind()!=='roll'&&kind()!=='trans') return; for(const key in fx){ const f=fx[key]; try{ bus.disconnect(); }catch(e){} f.o.disconnect(); if(f.lfo) try{ f.lfo.stop(); }catch(e){} if(f.ps) f.ps.stop(); } fx={}; },6000);
+    else{ // reconnect the bus to the effect in use
+      try{ bus.disconnect(); }catch(e){} const f=fx[k]; bus.connect(f.hp||f.cv||f.dl||(f.ap&&f.ap[0])||(f.ps&&f.ps.inp)); }
+    ui();
+  }
+  function ui(){ const e=$('bfxSt'); if(!e) return; e.hidden=!seen;
+    const tx='BEAT FX · '+NAME[type]+' · '+BL[bi]+' · '+(target==='M'?'MASTER':'CH'+target)+(on?' · ON':''); if(e.textContent!==tx) e.textContent=tx; e.classList.toggle('on',on); }
+  setInterval(()=>{ if(on) update(); },1000);
+  return {
+    select(n){ if(TYPES[n]){ seen=true; const was=on; if(was&&(kind()==='roll'||kind()==='trans')){ on=false; update(); on=was; } type=TYPES[n]; update(); } },
+    beat(dir){ seen=true; bi=clamp(bi+dir,0,BEATS.length-1); update(); },
+    target(t){ seen=true; if(on){ on=false; update(); on=true; } target=t; update(); },
+    toggle(v){ seen=true; ensureCtx(); on=v==null?!on:v; update(); },
+    depth(v){ depth=v; if(on) update(); }
+  };
+})();
+
 const eqDb=v=>v<0?v*26:v*6;
 function applyMix(){
   if(HPref) HPref.mix();
   if(!ctx) return; const t=ctx.currentTime, x=mix.xf;
   const g=[x<=.5?1:Math.cos((x-.5)*Math.PI), x>=.5?1:Math.cos((.5-x)*Math.PI)];
-  decks.forEach((d,i)=>{ const n=d.nodes, f=mix.filt[i];
+  decks.forEach((d,i)=>{ const n=d.nodes, f=CFX==='filter'?mix.filt[i]:0; COLOR.apply(i);
     const eg=j=>mix.kill[i][j]?-40:eqDb(mix.eq[i][j]);
     n.hi.gain.setTargetAtTime(eg(0),t,.01); n.mid.gain.setTargetAtTime(eg(1),t,.01); n.lo.gain.setTargetAtTime(eg(2),t,.01);
     n.lp.frequency.setTargetAtTime(f<-.02?20000*Math.pow(180/20000,-f):20000,t,.015);
@@ -752,13 +870,14 @@ function startSrc(d,at){
    Tapped early: run when the next beat arrives. A timer fires it; at that moment its lateness is measured again
    and compensated, so timer jitter never shifts the beat phase. */
 const QLATE=.3;
+let QAGE=0;   // seconds between a controller press and its arrival here (Wi-Fi), so quantize judges the press moment
 function beatPhase(d){ if(!d.grid||!d.buffer) return null; const p=pos(d), i=beatAt(d,p); if(i<0) return null; const bl=beatLen(d,i); return {frac:(p-d.grid.t[i])/bl,bl}; }
 function lateness(d){ const ph=beatPhase(d); if(!ph) return 0; let l=ph.frac*ph.bl; if(ph.frac>.5) l-=ph.bl; return l; }   // seconds of track time past (+) or before (−) the nearest beat
 function qRun(ref,key,fn,el){
   clearTimeout(ref['qt'+key]); if(el) el.classList.remove('wait');
   const ph=ref.playing?beatPhase(ref):null;
   if(!ph||!ref.q){ fn(0); return; }
-  if(ph.frac<QLATE){ fn(ph.frac*ph.bl); return; }
+  if(ph.frac-QAGE*rate(ref)/ph.bl<QLATE){ fn(ph.frac*ph.bl); return; }
   const wait=(1-ph.frac)*ph.bl/rate(ref)*1000;
   if(el) el.classList.add('wait');
   ref['qt'+key]=setTimeout(()=>{ if(el) el.classList.remove('wait'); fn(ref.playing?lateness(ref):0); },Math.max(0,wait-3));
@@ -772,7 +891,7 @@ function play(d,now){
     const base=snap(d,d.offset), btn=$('play'+d.i);
     const go=late=>{ d.qtplay=null; d.offset=clamp(base+late/rate(o)*rate(d),0,d.dur-.01); play(d,true); };
     const ph=beatPhase(o);
-    if(ph&&ph.frac>=QLATE){ btn.classList.add('wait'); d.qtplay=setTimeout(()=>{ btn.classList.remove('wait'); go(lateness(o)); },Math.max(0,(1-ph.frac)*ph.bl/rate(o)*1000-3)); return; }
+    if(ph&&ph.frac-QAGE*rate(o)/ph.bl>=QLATE){ btn.classList.add('wait'); d.qtplay=setTimeout(()=>{ btn.classList.remove('wait'); go(lateness(o)); },Math.max(0,(1-ph.frac)*ph.bl/rate(o)*1000-3)); return; }
     go(ph?ph.frac*ph.bl:0); return;
   }
   if(!d.playing&&d.sync&&o.playing&&d.grid&&o.grid){ syncTempo(d,o); const e=phaseErr(d,o);
@@ -2093,6 +2212,14 @@ const MIDIC=(()=>{
         case 84: if(HPref&&HPref.toggleCue) HPref.toggleCue(i); break;
       }
       return; }
+    if(ch===4){   // BEAT FX
+      if(!on) return;
+      if(k>=32&&k<=45) BFX.select(k);
+      else if(k===74||k===102) BFX.beat(-1); else if(k===75||k===107) BFX.beat(1);
+      else if(k===28||k===16) BFX.target('1'); else if(k===29||k===17) BFX.target('2'); else if(k===20) BFX.target('M');
+      else if(k===71||k===67) BFX.toggle();
+      return; }
+    if(ch===6&&k<4){ if(on){ const tp=['echo','pitch','noise','filter'][k]; COLOR.setType(CFX===tp&&tp!=='filter'?'filter':tp); } return; }   // COLOR FX select (press again: back to filter)
     if(ch===6){
       if(!on) return;
       if(k===65||k===66){ if($('lib').hidden){ openLib(-1); sel=-1; setTimeout(()=>libSel(0),60); } else closeLib(); }
@@ -2122,6 +2249,7 @@ const MIDIC=(()=>{
           else { changeRate(d,()=>d.pitch=Math.abs(p)<.002?0:p); uiPitch(d); } break; }
       }
       return; }
+    if(ch===4){ if(k<32) msb[ch*128+k]=v; else if(k===34) BFX.depth(v14(ch,2,v)); return; }   // BEAT FX LEVEL/DEPTH
     if(ch===6){
       if(k===64){ if($('lib').hidden) return; const s=v<64?v:v-128; libSel((sel<0?0:sel)+s); return; }
       if(k<32){ msb[ch*128+k]=v; return; }
@@ -2132,8 +2260,9 @@ const MIDIC=(()=>{
       else if(k===40&&master&&ctx) master.gain.setTargetAtTime(.9*val*val*1.2,ctx.currentTime,.02);   // MASTER LEVEL
     }
   }
-  function onMidi(b){
-    if(!b||b.length<2) return; const s=b[0]&0xf0, ch=b[0]&15;
+  function onMidi(b,age){
+    if(!b||b.length<2) return; QAGE=clamp(age||0,0,.25); try{ route(b); } finally{ QAGE=0; } }
+  function route(b){ const s=b[0]&0xf0, ch=b[0]&15;
     if(s===0x90) note(ch,b[1],(b[2]||0)>0); else if(s===0x80) note(ch,b[1],false); else if(s===0xb0) cc(ch,b[1],b[2]||0);
   }
   /* ---- LEDs back to the controller (only changes are sent) ---- */
@@ -2145,12 +2274,16 @@ const MIDIC=(()=>{
       const p=0x97+i*2; for(let k=0;k<8;k++) L[p+':'+k]=d.hot[k]?127:0;
       [1,2,4,8,16,32].forEach((m,j)=>L[p+':'+(96+j)]=on(d.loopOn&&d.loopN===m)); });
     return L; }
+  /* jog screen data: the phone draws the moving parts (needle position, time) itself from the deck state it already follows */
+  let jdLast=['',''];
+  function jogInfo(){ decks.forEach((d,i)=>{ const j={t:'jd',deck:i,bpm:d.bpm?d.bpm*(1+d.pitch):0,sp:d.pitch*100,cue:d.buffer?d.cue:-1,dur:d.dur||0,rot:ROT,sync:!!d.sync,master:!!decks[1-i].sync&&!d.sync&&!!d.bpm,load:!!d.buffer};
+      const k=JSON.stringify(j); if(k!==jdLast[i]){ jdLast[i]=k; send(j); } }); }
   setInterval(()=>{ if(!send) return; const L=wantLeds(), out=[];
     for(const k in L) if(leds[k]!==L[k]){ leds[k]=L[k]; const [s,n]=k.split(':'); out.push([+s,+n,L[k]]); }
-    if(out.length) send({t:'mo',l:out}); },120);
+    if(out.length) send({t:'mo',l:out}); jogInfo(); },120);
   return {
     msg:onMidi,
-    attach(fn){ send=fn; leds={}; },          // headphone connection opened: send every LED state again
+    attach(fn){ send=fn; leds={}; jdLast=['','']; },          // headphone connection opened: send every LED state again
     detach(){ send=null; },
     setDevice(name){ dev=name||''; },
     get device(){ return dev; }
@@ -2197,7 +2330,7 @@ const HP=(()=>{
       if(m.t==='ping') dc.send(JSON.stringify({t:'pong',a:m.a,b:performance.now()}));
       else if(m.t==='need') load(m.deck,!!m.pcm);
       else if(m.t==='cue') setCue(m.c,false);
-      else if(m.t==='mi') MIDIC.msg(m.d);
+      else if(m.t==='mi') MIDIC.msg(m.d,m.ts?(performance.now()-m.ts)/1000:0);
       else if(m.t==='mdev'){ MIDIC.setDevice(m.name); setState(state); } };
     pc.onconnectionstatechange=()=>{ const s=pc.connectionState; if(s==='failed'||s==='disconnected'||s==='closed') setState('wait'); };
     const off=await pc.createOffer(); await pc.setLocalDescription(off);

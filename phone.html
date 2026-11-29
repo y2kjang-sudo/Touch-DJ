@@ -184,6 +184,7 @@ function onCtl(m){
   else if(m.t==='err'){ log('TV 전송 오류 ('+LET[m.deck]+'): '+m.msg); $('s'+m.deck).textContent='TV 전송 오류: '+m.msg; }
   else if(m.t==='mix'){ Object.assign(mix,m); applyMix(); }
   else if(m.t==='mo'){ MIDI.out(m.l); }
+  else if(m.t==='jd'){ MIDI.jd(m); }
   else if(m.t==='cue'){ cueOn=[!!m.c[0],!!m.c[1]]; ls('tdj.hp.cue',JSON.stringify(cueOn)); ui(); applyHead(); }
 }
 function onFile(data){
@@ -238,13 +239,27 @@ window.__hp={D,clock,mix};
 
 /* ---- DJ controller: MIDI from this phone relayed to the TV (the TV browser cannot open MIDI devices) ---- */
 const MIDI=(()=>{
-  let acc=null, name='', n=0;
+  let acc=null, name='', n=0, sent={}; const JD=[null,null];
+  function outs(){ return acc?[...acc.outputs.values()].filter(o=>!/MIDIWeb/i.test(o.name||'')):[]; }
+  function put(k,msg){ if(sent[k]===msg.join()) return; sent[k]=msg.join(); for(const o of outs()){ try{ o.send(msg); }catch(e){} } }
+  /* jog screen on the controller (DDJ-800): needle position, remaining time, BPM, speed, cue mark, sync */
+  function jog(){
+    const c=clock(); if(!acc) return;
+    for(let i=0;i<2;i++){ const j=JD[i], d=D[i]; if(!j) continue; const cc=0xB0|i, nt=0x90|i, w14=(k,v)=>{ v=Math.max(0,Math.min(16383,Math.round(v))); put(i+':'+k,[cc,k,v>>7]); put(i+':'+(k+32),[cc,k+32,v&127]); };
+      put(i+':d',[nt,93,0]); put(i+':m',[nt,68,127]);
+      const p=d.s&&c?expect(d,performance.now(),c):(d.s?d.s.p:0), rot=j.rot||1.8;
+      w14(20,(((p/rot)%1)+1)%1*359);
+      const rem=Math.max(0,(j.dur||0)-p); put(i+':mi',[nt,66,Math.min(99,Math.floor(rem/60))]); put(i+':se',[nt,67,Math.floor(rem%60)]);
+      w14(21,Math.min(9999,j.bpm*10)); w14(22,1000+j.sp*10);
+      if(j.cue<0){ put(i+':23',[cc,23,127]); put(i+':55',[cc,55,127]); } else w14(23,(((j.cue/rot)%1)+1)%1*359);
+      put(i+':sy',[nt,90,j.sync?127:0]); put(i+':ms',[nt,89,j.master?127:0]); } }
+  setInterval(jog,33);
   const tell=o=>{ if(dc&&dc.readyState==='open') dc.send(JSON.stringify(o)); };
-  function list(){
+  function list(){ sent={};
     const ins=acc?[...acc.inputs.values()].filter(i=>i.state==='connected'&&!/MIDIWeb/i.test(i.name||'')):[];
     name=ins.map(i=>i.name).join(', ');
     $('mst').textContent=ins.length?name:'연결된 컨트롤러 없음';
-    ins.forEach(i=>{ i.onmidimessage=e=>{ const d=e.data; if(d[0]>=0xf0) return; n++; tell({t:'mi',d:[d[0],d[1],d[2]||0]}); }; });
+    ins.forEach(i=>{ i.onmidimessage=e=>{ const d=e.data; if(d[0]>=0xf0) return; n++; const c=clock(); tell({t:'mi',d:[d[0],d[1],d[2]||0],ts:c?performance.now()+c.off:0}); }; });
     tell({t:'mdev',name});
   }
   async function start(){
@@ -255,8 +270,9 @@ const MIDI=(()=>{
   if(navigator.requestMIDIAccess){ $('mgo').hidden=false; $('mgo').onclick=start; $('mtip').textContent='컨트롤러를 꽂고 아래 버튼을 눌러 주세요. TV 연결과 함께 쓰면 돼요.'; }
   else $('mst').textContent='이 브라우저는 MIDI 미지원';
   return {
-    hello(){ if(acc) list(); },
-    out(l){ if(!acc) return; for(const o of acc.outputs.values()){ if(/MIDIWeb/i.test(o.name||'')) continue; for(const m of l){ try{ o.send(m); }catch(e){} } } }
+    hello(){ if(acc){ sent={}; list(); } },
+    jd(m){ JD[m.deck]=m; },
+    out(l){ if(!acc) return; for(const m of l) put(m[0]+':'+m[1],m); }
   };
 })();
 })();
