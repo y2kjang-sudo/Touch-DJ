@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MIDI 점검</title>
+<style>
+:root{--bg:#0f1013;--panel:#181a1f;--line:#2c2f36;--fg:#e9ebee;--mut:#8b9099;--ok:#5fd38a;--bad:#ff6b6b;--hi:#ffd166}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.5 -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;padding:24px}
+h1{font-size:26px;margin:0 0 4px}
+.sub{color:var(--mut);margin:0 0 18px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:16px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+.card h2{font-size:15px;letter-spacing:.06em;color:var(--mut);margin:0 0 10px}
+.st{font-size:22px;font-weight:700}
+.st.ok{color:var(--ok)} .st.bad{color:var(--bad)}
+ul{margin:6px 0 0;padding-left:20px} li{margin:3px 0}
+button{font:inherit;font-weight:600;height:52px;padding:0 22px;border-radius:12px;border:1px solid var(--line);background:var(--fg);color:#111;margin-top:12px}
+#log{font:15px/1.45 ui-monospace,Menlo,monospace;height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-all}
+#log .n{color:var(--hi)}
+.big{font-size:40px;font-weight:800;font-variant-numeric:tabular-nums}
+.ua{color:var(--mut);font-size:13px;word-break:break-all;margin-top:10px}
+</style>
+</head>
+<body>
+<h1>MIDI 점검</h1>
+<p class="sub">DJ 컨트롤러를 USB로 꽂고 노브나 버튼을 움직여 보세요. 신호가 들어오면 오른쪽에 바로 보여요.</p>
+<div class="grid">
+  <div class="card">
+    <h2>브라우저 지원</h2>
+    <div class="st" id="api">확인 중…</div>
+    <button id="go" hidden>MIDI 켜기</button>
+    <h2 style="margin-top:18px">연결된 장치</h2>
+    <div id="devs">아직 없어요.</div>
+    <h2 style="margin-top:18px">받은 신호</h2>
+    <div class="big" id="cnt">0</div>
+    <div class="ua" id="ua"></div>
+  </div>
+  <div class="card"><h2>신호 기록 (최근 200개)</h2><div id="log"></div></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+$('ua').textContent='브라우저: '+navigator.userAgent;
+let n=0; const lines=[];
+const hex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join(' ');
+function kind(d){
+  const s=d[0]&0xf0, ch=(d[0]&15)+1;
+  if(s===0x90&&d[2]>0) return `노트 켜짐  ch${ch} 번호 ${d[1]} 세기 ${d[2]}`;
+  if(s===0x80||(s===0x90&&d[2]===0)) return `노트 꺼짐  ch${ch} 번호 ${d[1]}`;
+  if(s===0xb0) return `컨트롤(CC) ch${ch} 번호 ${d[1]} 값 ${d[2]}`;
+  if(s===0xe0) return `피치벤드   ch${ch} 값 ${(d[2]<<7|d[1])-8192}`;
+  if(d[0]===0xf0) return `시스템 메시지 ${d.length}바이트`;
+  return '기타';
+}
+function add(t,cls){ lines.push(cls?`<span class="${cls}">${t}</span>`:t); if(lines.length>200) lines.shift(); $('log').innerHTML=lines.join('\n'); $('log').scrollTop=1e9; }
+function listDevs(acc){
+  const ins=[...acc.inputs.values()], outs=[...acc.outputs.values()];
+  $('devs').innerHTML=ins.length||outs.length
+    ? '<ul>'+ins.map(i=>`<li>입력: <b>${i.name||'이름 없음'}</b> (${i.manufacturer||'-'}) · ${i.state==='connected'?'연결됨':i.state}</li>`).join('')
+      +outs.map(o=>`<li>출력: ${o.name||'이름 없음'}</li>`).join('')+'</ul>'
+    : '장치가 안 보여요. 컨트롤러를 꽂은 뒤 잠시 기다려 보세요.';
+  ins.forEach(i=>{ i.onmidimessage=e=>{ if(e.data[0]===0xf8||e.data[0]===0xfe) return; n++; $('cnt').textContent=n; add(`${(i.name||'').slice(0,18).padEnd(18)} ${hex(e.data).padEnd(9)} ${kind(e.data)}`); }; });
+}
+async function start(){
+  try{
+    const acc=await navigator.requestMIDIAccess({sysex:false});
+    $('api').textContent='MIDI 사용 가능'; $('api').className='st ok'; $('go').hidden=true;
+    listDevs(acc);
+    acc.onstatechange=e=>{ add(`장치 ${e.port.state==='connected'?'연결':'해제'}: ${e.port.name}`,'n'); listDevs(acc); };
+  }catch(e){
+    $('api').textContent='MIDI를 켤 수 없어요: '+(e.name||'')+' '+(e.message||''); $('api').className='st bad'; $('go').hidden=false;
+  }
+}
+if(!navigator.requestMIDIAccess){
+  $('api').textContent='이 브라우저는 MIDI를 지원하지 않아요'; $('api').className='st bad';
+}else{
+  $('api').textContent='지원해요. 아래 버튼을 눌러 켜 주세요.'; $('go').hidden=false;
+  $('go').onclick=start;
+}
+</script>
+</body>
+</html>
