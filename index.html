@@ -488,7 +488,7 @@ html.ctl{--bg:#08090b;--panel:#121316;--panel2:#17181c;--panel3:#24262b;--line:r
 <div class="fit" id="fit">
 <div class="stage" id="stage">
   <header class="top">
-    <div class="brand"><b>TOUCH</b> <i>DJ</i><small>v35</small></div>
+    <div class="brand"><b>TOUCH</b> <i>DJ</i><small>v36</small></div>
     <div class="chip" id="chip"><i></i><span id="chipT">데모 트랙 2곡</span></div>
     <div class="grow"></div>
     <div class="clock" id="clock">--:--</div>
@@ -823,6 +823,7 @@ const BFX=(()=>{
     beat(dir){ seen=true; bi=clamp(bi+dir,0,BEATS.length-1); update(); },
     target(t){ seen=true; if(on){ on=false; update(); on=true; } target=t; update(); },
     toggle(v){ seen=true; ensureCtx(); on=v==null?!on:v; update(); },
+    get on(){ return on; },
     depth(v){ depth=v; if(on) update(); }
   };
 })();
@@ -2159,8 +2160,16 @@ uiPerf(); uiLat(); uiSync(); decks.forEach(uiPads);
    Mapping: Pioneer DDJ-800 (official MIDI message list). Pioneer's other 2-deck controllers use the same numbers for
    most controls. Deck 1/2 = MIDI ch 1/2, mixer & browser = ch 7, pads = ch 8/10 (ch 9/11 with SHIFT). */
 const MIDIC=(()=>{
-  const JOGTICKS=720;             // jog messages per full platter turn
+  const JOGTICKS=6250;            // DDJ-800 platter: 6250 counts a turn (hand-counted on the unit in the rbpi4b project)
   const msb={}, shift=[false,false], touch=[false,false], jg=[{},{}];
+  const MODEBTN=[27,30,32,34,105,107,109,111];   // HOT CUE, PAD FX 1, BEAT JUMP, SAMPLER, then their SHIFT modes
+  const mode=[0,0], page=[0,0]; let lastBase=[-1,-1];
+  /* pad colour numbers: one turn of the hue wheel from 1 (blue) to 61 (blue-violet), measured on the unit */
+  const HUES=[[1,240],[5,200],[9,180],[13,170],[17,120],[21,110],[25,70],[29,60],[33,55],[37,35],[41,25],[45,-20],[49,-30],[53,-70],[57,-85],[61,-105]];
+  function colourNo(hex){ const m=/^#?([0-9a-f]{6})$/i.exec(hex||''); if(!m) return 127; const v=parseInt(m[1],16), r=v>>16, g=v>>8&255, b=v&255;
+    const mx=Math.max(r,g,b), mn=Math.min(r,g,b), dd=mx-mn; if(!mx||dd*4<mx) return 127;
+    let h=mx===r?((60*(g-b)/dd)+360)%360:mx===g?60*(b-r)/dd+120:60*(r-g)/dd+240; if(h>240) h-=360;
+    if(h<=-105) return 61; for(let j=1;j<HUES.length;j++){ const [n0,h0]=HUES[j-1],[n1,h1]=HUES[j]; if(h<=h0&&h>h1) return Math.round(n0+(h0-h)*(n1-n0)/(h0-h1)); } return 1; }
   let send=null, leds={}, sel=-1, dev='';
   const v14=(ch,cc,lsb)=>((msb[ch*128+cc]||0)<<7|lsb)/16383;
   const ctr=v=>{ const x=v*2-1; return Math.abs(x)<.02?0:x; };   // centred knob with a small dead zone
@@ -2195,6 +2204,8 @@ const MIDIC=(()=>{
   function note(ch,k,on){
     if(ch<=1){ const i=ch, d=decks[i];
       if(k===63){ shift[i]=on; return; }
+      const mi=MODEBTN.indexOf(k); if(mi>=0){ if(on){ mode[i]=mi; page[i]=0; } return; }
+      if(k===39||k===47){ if(on) page[i]=k===47?1:0; return; }
       if(k===54||k===103){ jogTouch(i,on); return; }
       if(!on) return;
       switch(k){
@@ -2227,10 +2238,12 @@ const MIDIC=(()=>{
       else if(k===101||k===102) closeLib();
       return; }
     if(ch>=7&&ch<=10){ const i=ch<=8?0:1, sh=ch===8||ch===10, d=decks[i];
-      if(k<8){ if(!on) return; if(sh){ if(d.hot[k]){ d.hot[k]=null; uiHot(d); } } else hotPress(d,k,document.querySelector('#hots'+i+' .hc[data-k="'+k+'"]')); return; }
-      if(k>=96&&k<104){ if(!on) return; const n=[1,2,4,8,16,32,0,0][k-96]; if(k===102) loopScale(d,.5); else if(k===103) loopScale(d,2); else beatLoop(d,n); return; }
-      if(k>=32&&k<40){ if(on) beatJump(d,JUMPS[k-32]); return; }
-      if((k>=16&&k<21)||(k>=48&&k<53)){ const p=['fxClap','fxHorn','fxRise','fxDown','fxEcho'][(k>=48?k-48:k-16)]; on?press(el(p)):release(el(p)); return; }
+      // pad note = 16 × mode + 8 × page + pad (the unit keeps its mode and page itself, so they are read off the note)
+      const md=k>>4, pg=(k>>3)&1, pd=k&7; if(on&&!sh){ mode[i]=md; page[i]=pg; }
+      if(md===0||md===4){ if(!on) return; if(sh){ if(d.hot[pd]){ d.hot[pd]=null; uiHot(d); } } else hotPress(d,pd,document.querySelector('#hots'+i+' .hc[data-k="'+pd+'"]')); return; }
+      if(md===6){ if(!on) return; if(pd===6) loopScale(d,.5); else if(pd===7) loopScale(d,2); else beatLoop(d,[1,2,4,8,16,32][pd]); return; }
+      if(md===2){ if(on) beatJump(d,JUMPS[pd]); return; }
+      if((md===1||md===3||md===5)&&pd<5){ const p=['fxClap','fxHorn','fxRise','fxDown','fxEcho'][pd]; on?press(el(p)):release(el(p)); return; }
     }
   }
   function cc(ch,k,v){
@@ -2270,9 +2283,18 @@ const MIDIC=(()=>{
     const L={}, cue=HPref&&HPref.cues?HPref.cues():[false,false];
     decks.forEach((d,i)=>{ const n=0x90|i, on=x=>x?127:0;
       L[n+':11']=on(d.playing); L[n+':12']=on(d.buffer&&!d.playing); L[n+':88']=on(d.sync); L[n+':53']=on(d.q);
-      L[n+':16']=on(d.loopOn); L[n+':17']=on(d.loopOn); L[n+':77']=on(d.loopOn); L[n+':84']=on(cue[i]); L[n+':27']=127;
-      const p=0x97+i*2; for(let k=0;k<8;k++) L[p+':'+k]=d.hot[k]?127:0;
-      [1,2,4,8,16,32].forEach((m,j)=>L[p+':'+(96+j)]=on(d.loopOn&&d.loopN===m)); });
+      L[n+':16']=on(d.loopOn); L[n+':17']=on(d.loopOn); L[n+':77']=on(d.loopOn); L[n+':84']=on(cue[i]);
+      MODEBTN.slice(0,4).forEach((b,j)=>L[n+':'+b]=on(mode[i]%4===j));
+      // pads: light the notes of the mode and page the unit is on now
+      const p=0x97+i*2, base=16*mode[i]+8*page[i], md=mode[i];
+      if(lastBase[i]!==base){ lastBase[i]=base; for(const key in leds) if(key.startsWith(p+':')) delete leds[key]; }   // the unit shows another set of pad notes now: send them all
+      for(let k=0;k<8;k++){ let c=0;
+        if(md===0||md===4){ const hh=d.hot[k]; c=hh?colourNo(hh.color):0; }
+        else if(md===6) c=k<6?(d.loopOn&&d.loopN===[1,2,4,8,16,32][k]?25:41):41;
+        else if(md===2) c=k<4?13:21;
+        else if(md===1||md===3||md===5) c=k<5?45:0;
+        L[p+':'+(base+k)]=c; } });
+    L['148:71']=BFX.on?(Math.floor(performance.now()/250)%2?127:0):0;   // Beat FX ON/OFF: blinks while on
     return L; }
   /* jog screen data: the phone draws the moving parts (needle position, time) itself from the deck state it already follows */
   let jdLast=['',''];
@@ -2283,7 +2305,7 @@ const MIDIC=(()=>{
     if(out.length) send({t:'mo',l:out}); jogInfo(); },120);
   return {
     msg:onMidi,
-    attach(fn){ send=fn; leds={}; jdLast=['','']; },          // headphone connection opened: send every LED state again
+    attach(fn){ send=fn; leds={}; lastBase=[-1,-1]; jdLast=['','']; },          // headphone connection opened: send every LED state again
     detach(){ send=null; },
     setDevice(name){ dev=name||''; },
     get device(){ return dev; }

@@ -239,14 +239,17 @@ window.__hp={D,clock,mix};
 
 /* ---- DJ controller: MIDI from this phone relayed to the TV (the TV browser cannot open MIDI devices) ---- */
 const MIDI=(()=>{
-  let acc=null, name='', n=0, sent={}; const JD=[null,null];
+  let acc=null, name='', n=0, sent={}, sx=false; const JD=[null,null];
+  /* the DDJ-800 shows "No audio driver" on its jog screens until the host sends these four Pioneer SysEx
+     (model 02 09, commands 39–3C, value 01) — found in the rbpi4b project */
+  function wake(){ if(!acc||!sx) return; for(const c of [0x39,0x3a,0x3b,0x3c]) for(const o of outs()){ try{ o.send([0xF0,0x00,0x40,0x05,0x00,0x00,0x02,0x09,0x00,c,0x01,0xF7]); }catch(e){ log('SysEx 실패: '+e.message); } } }
   function outs(){ return acc?[...acc.outputs.values()].filter(o=>!/MIDIWeb/i.test(o.name||'')):[]; }
   function put(k,msg){ if(sent[k]===msg.join()) return; sent[k]=msg.join(); for(const o of outs()){ try{ o.send(msg); }catch(e){} } }
   /* jog screen on the controller (DDJ-800): needle position, remaining time, BPM, speed, cue mark, sync */
   function jog(){
     const c=clock(); if(!acc) return;
     for(let i=0;i<2;i++){ const j=JD[i], d=D[i]; if(!j) continue; const cc=0xB0|i, nt=0x90|i, w14=(k,v)=>{ v=Math.max(0,Math.min(16383,Math.round(v))); put(i+':'+k,[cc,k,v>>7]); put(i+':'+(k+32),[cc,k+32,v&127]); };
-      put(i+':d',[nt,93,0]); put(i+':m',[nt,68,127]);
+      put(i+':d',[nt,93,j.load?0:127]); put(i+':m',[nt,68,127]);
       const p=d.s&&c?expect(d,performance.now(),c):(d.s?d.s.p:0), rot=j.rot||1.8;
       w14(20,(((p/rot)%1)+1)%1*359);
       const rem=Math.max(0,(j.dur||0)-p); put(i+':mi',[nt,66,Math.min(99,Math.floor(rem/60))]); put(i+':se',[nt,67,Math.floor(rem%60)]);
@@ -260,10 +263,10 @@ const MIDI=(()=>{
     name=ins.map(i=>i.name).join(', ');
     $('mst').textContent=ins.length?name:'연결된 컨트롤러 없음';
     ins.forEach(i=>{ i.onmidimessage=e=>{ const d=e.data; if(d[0]>=0xf0) return; n++; const c=clock(); tell({t:'mi',d:[d[0],d[1],d[2]||0],ts:c?performance.now()+c.off:0}); }; });
-    tell({t:'mdev',name});
+    tell({t:'mdev',name}); wake();
   }
   async function start(){
-    try{ acc=await navigator.requestMIDIAccess({sysex:false}); $('mgo').hidden=true; acc.onstatechange=list; list(); log('컨트롤러: '+(name||'아직 없음'));
+    try{ try{ acc=await navigator.requestMIDIAccess({sysex:true}); sx=true; }catch(e){ acc=await navigator.requestMIDIAccess({sysex:false}); log('SysEx 권한 없음: 조그 화면은 안 켜질 수 있어요'); } $('mgo').hidden=true; acc.onstatechange=list; list(); log('컨트롤러: '+(name||'아직 없음'));
       setInterval(()=>{ if(n) $('mst').textContent=(name||'컨트롤러')+' · 신호 '+n; },500); }
     catch(e){ $('mst').textContent='MIDI를 켤 수 없어요'; log('MIDI 오류: '+(e.name||'')+' '+(e.message||'')); }
   }
